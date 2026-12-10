@@ -216,7 +216,7 @@
       drawMarkers();
     }
     window.setStatus=(id,status)=>{const h=houses.find(x=>x.id===id);if(h){h.status=status;h.updated=new Date().toISOString();save()}};
-    window.focusHouse=id=>{const h=houses.find(x=>x.id===id);if(h){map.setView([h.lat,h.lng],18);markers[id]?.openPopup()}};
+    window.focusHouse=id=>{const h=houses.find(x=>x.id===id);if(h){$('map').scrollIntoView({behavior:'smooth',block:'center'});map.setView([h.lat,h.lng],18);markers[id]?.openPopup()}};
     window.deleteHouse=id=>{const h=houses.find(x=>x.id===id);if(h&&confirm(`Delete ${h.name}?`)){houses=houses.filter(x=>x.id!==id);save()}};
     window.editHouse=id=>{const h=houses.find(x=>x.id===id);if(!h)return;editingId=id;pending={lat:h.lat,lng:h.lng};$('formTitle').textContent='Edit customer house';$('name').value=h.name;$('address').value=h.address||'';$('pay').value=Number(h.pay)||'';$('form').classList.add('show');$('name').focus()};
 
