@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#102018">
+  <title>Snow Route Tracker</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    :root {
+      --bg:#0d1712; --surface:#18251e; --surface2:#22342a; --text:#f4f7f5;
+      --muted:#a9b7ae; --green:#28b56a; --red:#ed5d5d; --yellow:#efbc45;
+      --line:#314539;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,-apple-system,"Segoe UI",sans-serif}
+    button,input,select{font:inherit}
+    button{cursor:pointer}
+    header{position:sticky;top:0;z-index:1000;background:#14251d;border-bottom:1px solid var(--line);padding:14px 16px calc(10px + env(safe-area-inset-bottom))}
+    h1{margin:0;font-size:21px}
+    .sub{margin-top:3px;color:var(--muted);font-size:12px}
+    .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+    .stat{background:var(--surface2);border:1px solid rgba(255,255,255,.03);border-radius:12px;text-align:center;padding:8px}
+    .num{font-size:21px;font-weight:800}.small{color:var(--muted);font-size:10px;letter-spacing:.08em}
+    main{max-width:900px;margin:auto;padding:12px}
+    .card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px}
+    .clock-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .timer{font-size:25px;font-weight:800;font-variant-numeric:tabular-nums}
+    .workmeta{color:var(--muted);font-size:12px;margin-top:3px}
+    .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+    button,.filelabel{border:0;border-radius:11px;padding:11px 10px;background:var(--surface2);color:var(--text);font-weight:700;text-align:center}
+    button.primary{background:var(--green);color:#082213}
+    button.danger{background:#492c2c}
+    button:disabled{opacity:.45;cursor:not-allowed}
+    #map{height:42vh;min-height:270px;border:1px solid var(--line);border-radius:15px;overflow:hidden;margin-top:12px;background:#26352e}
+    .hint{color:var(--muted);font-size:12px;margin:8px 2px 12px}
+    .form{display:none;margin:10px 0}.form.show{display:block}
+    .form label{display:block;color:var(--muted);font-size:12px;margin:9px 0 5px}
+    input,select{width:100%;border:1px solid var(--line);border-radius:10px;background:#101d16;color:var(--text);padding:12px}
+    .form .row{display:flex;gap:8px;margin-top:10px}.form .row>*{flex:1}
+    h2{font-size:17px;margin:18px 2px 9px}
+    .filters{display:flex;gap:7px;overflow:auto;padding-bottom:5px}
+    .filters button{white-space:nowrap;padding:9px 12px;font-size:12px}
+    .filters button.active{outline:2px solid var(--green)}
+    #houses{display:grid;gap:8px}
+    .house{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:13px;padding:10px}
+    .dot{width:13px;height:13px;border-radius:50%;flex:none}
+    .houseinfo{min-width:0;flex:1}.house-name{font-weight:800;overflow-wrap:anywhere}
+    .addr,.moneyline{color:var(--muted);font-size:12px;overflow-wrap:anywhere}.moneyline{margin-top:3px}
+    .house select{width:120px;padding:8px;font-size:12px}
+    .house-actions{display:flex;gap:5px}.house-actions button{padding:8px;font-size:12px}
+    .empty{padding:18px;text-align:center;color:var(--muted);background:var(--surface);border-radius:12px}
+    footer{color:var(--muted);font-size:11px;padding:16px 4px 28px;line-height:1.5}
+    .leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#1b2923;color:var(--text)}
+    .leaflet-popup-content button{margin:6px 3px 0 0;padding:7px 8px;font-size:12px}
+    #map.offline-map{cursor:crosshair;background:
+      linear-gradient(rgba(255,255,255,.06) 1px,transparent 1px),
+      linear-gradient(90deg,rgba(255,255,255,.06) 1px,transparent 1px),
+      radial-gradient(circle at 30% 25%,#3d5146,#26372e 58%,#1d2d25)}
+    #map.offline-map:after{content:"Offline map — tap to place a house pin";position:absolute;left:50%;top:12px;transform:translateX(-50%);padding:7px 10px;border-radius:9px;background:rgba(16,24,20,.88);color:#dfe8e2;font-size:11px;white-space:nowrap}
+    .fallback-pin{position:absolute;width:19px;height:19px;border-radius:50%;border:3px solid white;box-shadow:0 2px 7px #000;transform:translate(-50%,-50%)}
+    #map{position:relative}
+    @media(max-width:640px){.house{flex-wrap:wrap}.houseinfo{flex-basis:calc(100% - 23px)}.house select{width:calc(100% - 145px)}}
+    @media(min-width:700px){#map{height:480px}.actions{grid-template-columns:repeat(4,1fr)}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>❄️ Snow Route Tracker</h1>
+    <div class="sub">Tap the satellite map to add a customer. Saved on this device.</div>
+    <div class="stats">
+      <div class="stat"><div class="num" id="total">0</div><div class="small">TOTAL</div></div>
+      <div class="stat"><div class="num" id="done" style="color:var(--green)">0</div><div class="small">DONE</div></div>
+      <div class="stat"><div class="num" id="left" style="color:var(--red)">0</div><div class="small">LEFT</div></div>
+    </div>
+  </header>
+  <main>
+    <section class="card">
+      <div class="clock-row">
+        <div><strong>Workday clock</strong><div class="workmeta" id="workMessage">Workday not started yet.</div></div>
+        <div class="timer" id="workTimer">00:00:00</div>
+      </div>
+      <div class="actions" style="margin-bottom:0">
+        <button class="primary" id="startWorkBtn">▶ Start workday</button>
+        <button class="danger" id="endWorkBtn">■ End workday</button>
+      </div>
+      <div class="workmeta" id="lastWorkSummary" style="margin-top:8px">Last workday: not recorded</div>
+    </section>
+
+    <div class="stats" style="margin:12px 0">
+      <div class="stat"><div class="num" id="moneyTotal">$0.00</div><div class="small">TOTAL JOB VALUE</div></div>
+      <div class="stat"><div class="num" id="moneyDone" style="color:var(--green)">$0.00</div><div class="small">COMPLETED</div></div>
+      <div class="stat"><div class="num" id="moneyLeft">$0.00</div><div class="small">LEFT TO EARN</div></div>
+    </div>
+
+    <div id="map"></div>
+    <div class="hint">Map colours: <b style="color:#27b36a">green = done</b> · <b style="color:#ed5b5b">red = not done</b> · <b style="color:#e6b943">yellow = working</b>.</div>
+
+    <div class="actions">
+      <button class="primary" id="addBtn">＋ Add house</button>
+      <button id="locBtn">◎ My location</button>
+      <button id="exportBtn">Export backup</button>
+      <button id="kmlBtn">Export for Earth</button>
+    </div>
+
+    <section class="form card" id="form">
+      <strong id="formTitle">Add customer house</strong>
+      <label for="name">Customer / house name</label><input id="name" placeholder="e.g. Smith house">
+      <label for="address">Address or notes (optional)</label><input id="address" placeholder="Street address or driveway notes">
+      <label for="pay">Payment for this job ($)</label><input id="pay" type="number" min="0" step="0.01" inputmode="decimal" placeholder="e.g. 40.00">
+      <div class="row"><button class="primary" id="saveBtn">Save house</button><button id="cancelBtn">Cancel</button></div>
+    </section>
+
+    <h2>Customer houses</h2>
+    <div class="filters" id="filters">
+      <button class="active" data-filter="all">All</button>
+      <button data-filter="todo">Not done</button>
+      <button data-filter="working">Working</button>
+      <button data-filter="done">Done</button>
+    </div>
+    <div id="houses"><div class="empty">No houses yet. Add a house, then tap its location on the map.</div></div>
+
+    <div class="actions" style="margin-top:14px">
+      <button class="danger" id="resetBtn">Reset for new snowfall</button>
+      <button id="importBtn">Import backup</button>
+    </div>
+    <input type="file" id="fileInput" accept=".json,application/json" hidden>
+    <footer>This app stores customer details, pins, statuses, payments and worktime in this browser. Export backups regularly before changing phones or clearing browser data.</footer>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const KEY='snowRouteTracker_v1', WORK_KEY='snowRouteTracker_workday_v1';
+    let houses=[], filter='all', pending=null, editingId=null, markers={}, workday={start:null,end:null};
+    try { houses=JSON.parse(localStorage.getItem(KEY)||'[]')||[] } catch(e) { houses=[] }
+    try { workday=JSON.parse(localStorage.getItem(WORK_KEY)||'{}')||workday } catch(e) {}
+
+    const $=id=>document.getElementById(id);
+    let map;
+    if(window.L){
+      map=L.map('map').setView([53.5,-112.05],13);
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{
+        maxZoom:19,attribution:'Tiles © Esri'
+      }).addTo(map);
+    }else{
+      $('map').classList.add('offline-map');
+      map={
+        setView(){},
+        on(type,callback){
+          if(type==='click'){
+            $('map').onclick=e=>{
+              const rect=$('map').getBoundingClientRect();
+              callback({latlng:{
+                lat:53.5+(0.5*(1-(e.clientY-rect.top)/rect.height)),
+                lng:-112.05+(1*((e.clientX-rect.left)/rect.width-.5))
+              }});
+            }
+          }
+        }
+      };
+    }
+    const colors={todo:'#ed5b5b',working:'#e6b943',done:'#27b36a'};
+    const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const money=n=>'$'+(Number(n)||0).toFixed(2);
+    const duration=ms=>{const sec=Math.max(0,Math.floor(ms/1000));const h=String(Math.floor(sec/3600)).padStart(2,'0'),m=String(Math.floor(sec%3600/60)).padStart(2,'0'),s=String(sec%60).padStart(2,'0');return `${h}:${m}:${s}`};
+    function save(){localStorage.setItem(KEY,JSON.stringify(houses));render()}
+    function saveWorkday(){localStorage.setItem(WORK_KEY,JSON.stringify(workday));renderWorkday()}
+    function markerIcon(status){return L.divIcon({className:'',html:`<div style="width:19px;height:19px;border-radius:50%;background:${colors[status]};border:3px solid white;box-shadow:0 1px 5px #000"></div>`,iconSize:[19,19],iconAnchor:[9,9]})}
+
+    function renderWorkday(){
+      const now=Date.now(), running=!!workday.start&&!workday.end, elapsed=workday.start?(workday.end||now)-workday.start:0;
+      $('workTimer').textContent=duration(elapsed);
+      $('workMessage').textContent=running?'Workday is running.':workday.start&&workday.end?'Workday completed.':'Workday not started yet.';
+      $('startWorkBtn').disabled=running;$('endWorkBtn').disabled=!running;
+      $('lastWorkSummary').textContent=workday.start&&workday.end?`Last workday: ${new Date(workday.start).toLocaleString()} · ${duration(workday.end-workday.start)}`:'Last workday: not recorded';
+    }
+    setInterval(()=>{if(workday.start&&!workday.end)renderWorkday()},1000);
+    $('startWorkBtn').onclick=()=>{if(workday.start&&!workday.end)return;if(workday.start&&workday.end&&!confirm('Start a new workday? This replaces the last clock record.'))return;workday={start:Date.now(),end:null};saveWorkday()};
+    $('endWorkBtn').onclick=()=>{if(workday.start&&!workday.end&&confirm('End your workday now?')){workday.end=Date.now();saveWorkday()}};
+
+    function popup(h){
+      return `<b>${esc(h.name)}</b><br>${esc(h.address||'')}<br><small>Pay: ${money(h.pay)} · ${h.status==='done'?'Done':h.status==='working'?'Working':'Not done'}</small><br><button onclick="setStatus('${h.id}','done')">Mark done</button><button onclick="setStatus('${h.id}','working')">Working</button><button class="danger" onclick="deleteHouse('${h.id}')">Delete</button>`;
+    }
+    function drawMarkers(){
+      if(window.L){
+        Object.values(markers).forEach(m=>map.removeLayer(m));markers={};
+        houses.forEach(h=>{const m=L.marker([h.lat,h.lng],{icon:markerIcon(h.status)}).addTo(map).bindPopup(popup(h));markers[h.id]=m});
+      }else{
+        $('map').querySelectorAll('.fallback-pin').forEach(pin=>pin.remove());
+        markers={};
+        houses.forEach(h=>{
+          const pin=document.createElement('div');
+          pin.className='fallback-pin';
+          pin.style.left=((h.lng+112.55)*100)+'%';
+          pin.style.top=((54-h.lat)*200)+'%';
+          pin.style.background=colors[h.status];
+          pin.title=h.name;
+          $('map').appendChild(pin);
+          markers[h.id]={openPopup(){pin.scrollIntoView({block:'nearest'})}};
+        });
+      }
+    }
+    function render(){
+      const done=houses.filter(h=>h.status==='done'), totalPay=houses.reduce((s,h)=>s+(Number(h.pay)||0),0), donePay=done.reduce((s,h)=>s+(Number(h.pay)||0),0);
+      $('total').textContent=houses.length;$('done').textContent=done.length;$('left').textContent=houses.length-done.length;
+      $('moneyTotal').textContent=money(totalPay);$('moneyDone').textContent=money(donePay);$('moneyLeft').textContent=money(totalPay-donePay);renderWorkday();
+      const shown=houses.filter(h=>filter==='all'||h.status===filter);
+      $('houses').innerHTML=shown.length?shown.map(h=>`
+        <div class="house"><span class="dot" style="background:${colors[h.status]}"></span>
+          <div class="houseinfo"><div class="house-name">${esc(h.name)}</div><div class="addr">${esc(h.address||'No address/notes')}</div><div class="moneyline">Job payment: ${money(h.pay)}</div></div>
+          <select aria-label="Status" onchange="setStatus('${h.id}',this.value)">
+            <option value="todo" ${h.status==='todo'?'selected':''}>Not done</option><option value="working" ${h.status==='working'?'selected':''}>Working</option><option value="done" ${h.status==='done'?'selected':''}>Done</option>
+          </select>
+          <div class="house-actions"><button onclick="focusHouse('${h.id}')">Map</button><button onclick="editHouse('${h.id}')">Edit</button><button class="danger" onclick="deleteHouse('${h.id}')">Delete</button></div>
+        </div>`).join(''):'<div class="empty">No houses in this view.</div>';
+      drawMarkers();
+    }
+    window.setStatus=(id,status)=>{const h=houses.find(x=>x.id===id);if(h){h.status=status;h.updated=new Date().toISOString();save()}};
+    window.focusHouse=id=>{const h=houses.find(x=>x.id===id);if(h){map.setView([h.lat,h.lng],18);markers[id]?.openPopup()}};
+    window.deleteHouse=id=>{const h=houses.find(x=>x.id===id);if(h&&confirm(`Delete ${h.name}?`)){houses=houses.filter(x=>x.id!==id);save()}};
+    window.editHouse=id=>{const h=houses.find(x=>x.id===id);if(!h)return;editingId=id;pending={lat:h.lat,lng:h.lng};$('formTitle').textContent='Edit customer house';$('name').value=h.name;$('address').value=h.address||'';$('pay').value=Number(h.pay)||'';$('form').classList.add('show');$('name').focus()};
+
+    function openForm(lat,lng){editingId=null;pending={lat,lng};$('formTitle').textContent='Add customer house';$('name').value='';$('address').value='';$('pay').value='';$('form').classList.add('show');$('name').focus()}
+    map.on('click',e=>openForm(e.latlng.lat,e.latlng.lng));
+    $('addBtn').onclick=()=>{editingId=null;pending=null;$('formTitle').textContent='Add customer house';$('name').value='';$('address').value='';$('pay').value='';$('form').classList.add('show');alert('Tap the exact house location on the satellite map, then enter the details.')};
+    $('saveBtn').onclick=()=>{const name=$('name').value.trim();if(!name)return alert('Enter a customer or house name.');if(!pending)return alert('Tap the house location on the map first.');
+      const pay=Math.max(0,Number($('pay').value)||0);
+      if(editingId){const h=houses.find(x=>x.id===editingId);Object.assign(h,{name,address:$('address').value.trim(),pay,lat:pending.lat,lng:pending.lng})}
+      else houses.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),name,address:$('address').value.trim(),pay,lat:pending.lat,lng:pending.lng,status:'todo',created:new Date().toISOString()});
+      $('form').classList.remove('show');pending=null;editingId=null;save();
+    };
+    $('cancelBtn').onclick=()=>{$('form').classList.remove('show');pending=null;editingId=null};
+    document.querySelectorAll('#filters button').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;document.querySelectorAll('#filters button').forEach(x=>x.classList.toggle('active',x===b));render()});
+    $('locBtn').onclick=()=>{if(!navigator.geolocation)return alert('Location is not available in this browser.');navigator.geolocation.getCurrentPosition(p=>map.setView([p.coords.latitude,p.coords.longitude],17),()=>alert('Could not get your location. Check location permission.'),{enableHighAccuracy:true,timeout:10000})};
+
+    function download(name,data,type){const a=document.createElement('a'),u=URL.createObjectURL(new Blob([data],{type}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
+    $('exportBtn').onclick=()=>download('snow-route-backup.json',JSON.stringify({version:2,houses,workday},null,2),'application/json');
+    const xml=s=>String(s||'').replace(/[<>&'"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;'}[c]));
+    $('kmlBtn').onclick=()=>{const placemarks=houses.map(h=>`<Placemark><name>${xml(h.name)}</name><description>${xml((h.address||'')+' | '+h.status)}</description><Style><IconStyle><color>${h.status==='done'?'ff6abf27':h.status==='working'?'ff43b9e6':'ff5b5bed'}</color></IconStyle></Style><Point><coordinates>${h.lng},${h.lat},0</coordinates></Point></Placemark>`).join('');download('snow-removal-houses.kml',`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Snow Removal Houses</name>${placemarks}</Document></kml>`,'application/vnd.google-earth.kml+xml')};
+    $('resetBtn').onclick=()=>{if(confirm('Set every customer back to Not done for the next snowfall?')){houses.forEach(h=>h.status='todo');save()}};
+    $('importBtn').onclick=()=>$('fileInput').click();
+    $('fileInput').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const obj=JSON.parse(await f.text()),incoming=Array.isArray(obj)?obj:obj.houses;if(!Array.isArray(incoming))throw Error();if(confirm(`Replace the current house list with ${incoming.length} imported houses?`)){houses=incoming.map(h=>({...h,pay:Number(h.pay)||0,status:h.status||'todo'}));if(!Array.isArray(obj)&&obj.workday)workday=obj.workday;saveWorkday();save()}}catch(e){alert('That backup file could not be read.')}e.target.value=''};
+    render();
+  </script>
+</body>
+</html>
