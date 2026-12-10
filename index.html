@@ -20,6 +20,7 @@
     h1{margin:0;font-size:21px}
     .sub{margin-top:3px;color:var(--muted);font-size:12px}
     .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+    .money-stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:12px 0}
     .stat{background:var(--surface2);border:1px solid rgba(255,255,255,.03);border-radius:12px;text-align:center;padding:8px}
     .num{font-size:21px;font-weight:800}.small{color:var(--muted);font-size:10px;letter-spacing:.08em}
     main{max-width:900px;margin:auto;padding:12px}
@@ -37,6 +38,7 @@
     .form{display:none;margin:10px 0}.form.show{display:block}
     .form label{display:block;color:var(--muted);font-size:12px;margin:9px 0 5px}
     input,select{width:100%;border:1px solid var(--line);border-radius:10px;background:#101d16;color:var(--text);padding:12px}
+    textarea{width:100%;min-height:110px;resize:vertical;border:1px solid var(--line);border-radius:10px;background:#101d16;color:var(--text);padding:12px;font:inherit}
     .form .row{display:flex;gap:8px;margin-top:10px}.form .row>*{flex:1}
     h2{font-size:17px;margin:18px 2px 9px}
     .filters{display:flex;gap:7px;overflow:auto;padding-bottom:5px}
@@ -53,6 +55,10 @@
     footer{color:var(--muted);font-size:11px;padding:16px 4px 28px;line-height:1.5}
     .leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#1b2923;color:var(--text)}
     .leaflet-popup-content button{margin:6px 3px 0 0;padding:7px 8px;font-size:12px}
+    .note-dialog{width:min(92vw,480px);max-width:480px;border:1px solid var(--line);border-radius:16px;padding:20px;background:var(--surface);color:var(--text);box-shadow:0 12px 45px #0009}
+    .note-dialog::backdrop{background:#000a}
+    .note-dialog h2{margin:0 0 12px;font-size:21px}
+    .note-text{min-height:80px;margin:0 0 18px;font-size:18px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
     #map.offline-map{cursor:crosshair;background:
       linear-gradient(rgba(255,255,255,.06) 1px,transparent 1px),
       linear-gradient(90deg,rgba(255,255,255,.06) 1px,transparent 1px),
@@ -61,7 +67,7 @@
     .fallback-pin{position:absolute;width:19px;height:19px;border-radius:50%;border:3px solid white;box-shadow:0 2px 7px #000;transform:translate(-50%,-50%)}
     #map{position:relative}
     @media(max-width:640px){.house{flex-wrap:wrap}.houseinfo{flex-basis:calc(100% - 23px)}.house select{width:calc(100% - 145px)}}
-    @media(min-width:700px){#map{height:480px}.actions{grid-template-columns:repeat(4,1fr)}}
+    @media(min-width:700px){#map{height:480px}.actions{grid-template-columns:repeat(4,1fr)}.money-stats{grid-template-columns:repeat(4,1fr)}}
   </style>
 </head>
 <body>
@@ -88,12 +94,13 @@
       <div class="workmeta" id="lastWorkSummary" style="margin-top:8px">Last workday: not recorded</div>
     </section>
 
-    <div class="stats" style="margin:12px 0">
-      <div class="stat"><div class="num" id="moneyTotal">$0.00</div><div class="small">TOTAL ROUTE VALUE</div></div>
-      <div class="stat"><div class="num" id="moneyDone" style="color:var(--green)">$0.00</div><div class="small">EARNED (DONE)</div></div>
-      <div class="stat"><div class="num" id="moneyLeft">$0.00</div><div class="small">LEFT TO EARN</div></div>
+    <div class="money-stats">
+      <div class="stat"><div class="num" id="moneyMonthly">$0.00</div><div class="small">MONTHLY FEES</div></div>
+      <div class="stat"><div class="num" id="moneyPerVisit">$0.00</div><div class="small">PER-VISIT TOTAL</div></div>
+      <div class="stat"><div class="num" id="moneyDone" style="color:var(--green)">$0.00</div><div class="small">PER-VISIT EARNED</div></div>
+      <div class="stat"><div class="num" id="moneyLeft">$0.00</div><div class="small">PER-VISIT LEFT</div></div>
     </div>
-    <div class="hint" style="margin-top:-6px">Set a price for each customer. Mark a customer Done to move their price to Earned; changing them back moves it to Left to earn.</div>
+    <div class="hint" style="margin-top:-6px">Monthly fees stay separate. Per-visit prices move between Earned and Left as you mark jobs Done or Not done.</div>
 
     <div id="map"></div>
     <div class="hint">Map colours: <b style="color:#27b36a">green = done</b> · <b style="color:#ed5b5b">red = not done</b> · <b style="color:#e6b943">yellow = working</b>.</div>
@@ -108,8 +115,12 @@
     <section class="form card" id="form">
       <strong id="formTitle">Add customer house</strong>
       <label for="name">Customer / house name</label><input id="name" placeholder="e.g. Smith house">
-      <label for="address">Address or notes (optional)</label><input id="address" placeholder="Street address or driveway notes">
-      <label for="pay">Customer price per visit ($)</label><input id="pay" type="number" min="0" step="0.01" inputmode="decimal" placeholder="e.g. 40.00">
+      <label for="address">Address (optional)</label><input id="address" placeholder="Street address">
+      <label for="billingType">Billing type</label>
+      <select id="billingType"><option value="perVisit">Per visit</option><option value="monthly">Monthly</option></select>
+      <label id="payLabel" for="pay">Customer price per visit ($)</label><input id="pay" type="number" min="0" step="0.01" inputmode="decimal" placeholder="e.g. 40.00">
+      <label for="customerNote">Customer note (shown when marked Working)</label>
+      <textarea id="customerNote" placeholder="Gate code, driveway details, or other reminders"></textarea>
       <div class="row"><button class="primary" id="saveBtn">Save house</button><button id="cancelBtn">Cancel</button></div>
     </section>
 
@@ -127,8 +138,13 @@
       <button id="importBtn">Import backup</button>
     </div>
     <input type="file" id="fileInput" accept=".json,application/json" hidden>
-    <footer>This app stores customer details, pins, statuses, payments and worktime in this browser. Export backups regularly before changing phones or clearing browser data.</footer>
+    <footer>This app stores customer details, notes, prices, pins, statuses and worktime in this browser. Export backups regularly before changing phones or clearing browser data.</footer>
   </main>
+  <dialog id="noteDialog" class="note-dialog">
+    <h2 id="noteTitle"></h2>
+    <p id="noteText" class="note-text"></p>
+    <button class="primary" id="closeNoteBtn">Close</button>
+  </dialog>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
@@ -188,7 +204,8 @@
     $('endWorkBtn').onclick=()=>{if(workday.start&&!workday.end&&confirm('End your workday now?')){const now=Date.now();if(workday.restStart){workday.restMs+=Math.max(0,now-workday.restStart);workday.restStart=null}workday.end=now;saveWorkday()}};
 
     function popup(h){
-      return `<b>${esc(h.name)}</b><br>${esc(h.address||'')}<br><small>Price per visit: ${money(h.pay)} · ${h.status==='done'?'Done':h.status==='working'?'Working':'Not done'}</small><br><button onclick="setStatus('${h.id}','done')">Mark done</button><button onclick="setStatus('${h.id}','working')">Working</button><button class="danger" onclick="deleteHouse('${h.id}')">Delete</button>`;
+      const priceType=h.billingType==='monthly'?'per month':'per visit';
+      return `<b>${esc(h.name)}</b><br>${esc(h.address||'')}<br><small>${money(h.pay)} ${priceType} · ${h.status==='done'?'Done':h.status==='working'?'Working':'Not done'}</small><br><button onclick="setStatus('${h.id}','done')">Mark done</button><button onclick="setStatus('${h.id}','working')">Working</button><button class="danger" onclick="deleteHouse('${h.id}')">Delete</button>`;
     }
     function drawMarkers(){
       if(window.L){
@@ -210,13 +227,17 @@
       }
     }
     function render(){
-      const done=houses.filter(h=>h.status==='done'), totalPay=houses.reduce((s,h)=>s+(Number(h.pay)||0),0), donePay=done.reduce((s,h)=>s+(Number(h.pay)||0),0);
-      $('total').textContent=houses.length;$('done').textContent=done.length;$('left').textContent=houses.length-done.length;
-      $('moneyTotal').textContent=money(totalPay);$('moneyDone').textContent=money(donePay);$('moneyLeft').textContent=money(totalPay-donePay);renderWorkday();
+      const monthlyPay=houses.filter(h=>h.billingType==='monthly').reduce((s,h)=>s+(Number(h.pay)||0),0);
+      const perVisitHouses=houses.filter(h=>h.billingType!=='monthly');
+      const doneCount=houses.filter(h=>h.status==='done').length;
+      const perVisitPay=perVisitHouses.reduce((s,h)=>s+(Number(h.pay)||0),0);
+      const donePay=perVisitHouses.filter(h=>h.status==='done').reduce((s,h)=>s+(Number(h.pay)||0),0);
+      $('total').textContent=houses.length;$('done').textContent=doneCount;$('left').textContent=houses.length-doneCount;
+      $('moneyMonthly').textContent=money(monthlyPay);$('moneyPerVisit').textContent=money(perVisitPay);$('moneyDone').textContent=money(donePay);$('moneyLeft').textContent=money(perVisitPay-donePay);renderWorkday();
       const shown=houses.filter(h=>filter==='all'||h.status===filter);
       $('houses').innerHTML=shown.length?shown.map(h=>`
         <div class="house"><span class="dot" style="background:${colors[h.status]}"></span>
-          <div class="houseinfo"><div class="house-name">${esc(h.name)}</div><div class="addr">${esc(h.address||'No address/notes')}</div><div class="moneyline">Price per visit: ${money(h.pay)}</div></div>
+          <div class="houseinfo"><div class="house-name">${esc(h.name)}</div><div class="addr">${esc(h.address||'No address/notes')}</div><div class="moneyline">${h.billingType==='monthly'?'Monthly price':'Per-visit price'}: ${money(h.pay)}${h.billingType==='monthly'?'/mo':''}</div></div>
           <select aria-label="Status" onchange="setStatus('${h.id}',this.value)">
             <option value="todo" ${h.status==='todo'?'selected':''}>Not done</option><option value="working" ${h.status==='working'?'selected':''}>Working</option><option value="done" ${h.status==='done'?'selected':''}>Done</option>
           </select>
@@ -224,18 +245,28 @@
         </div>`).join(''):'<div class="empty">No houses in this view.</div>';
       drawMarkers();
     }
-    window.setStatus=(id,status)=>{const h=houses.find(x=>x.id===id);if(h){h.status=status;h.updated=new Date().toISOString();save()}};
+    function showCustomerNote(h){
+      $('noteTitle').textContent=`${h.name} — Working note`;
+      $('noteText').textContent=h.note?.trim()||'No note saved for this customer. Choose Edit to add one.';
+      if(typeof $('noteDialog').showModal==='function')$('noteDialog').showModal();
+      else alert(`${h.name}\n\n${$('noteText').textContent}`);
+    }
+    $('closeNoteBtn').onclick=()=>$('noteDialog').close();
+    window.setStatus=(id,status)=>{const h=houses.find(x=>x.id===id);if(h){h.status=status;h.updated=new Date().toISOString();save();if(status==='working')showCustomerNote(h)}};
     window.focusHouse=id=>{const h=houses.find(x=>x.id===id);if(h){$('map').scrollIntoView({behavior:'smooth',block:'center'});map.setView([h.lat,h.lng],18);markers[id]?.openPopup()}};
     window.deleteHouse=id=>{const h=houses.find(x=>x.id===id);if(h&&confirm(`Delete ${h.name}?`)){houses=houses.filter(x=>x.id!==id);save()}};
-    window.editHouse=id=>{const h=houses.find(x=>x.id===id);if(!h)return;editingId=id;pending={lat:h.lat,lng:h.lng};$('formTitle').textContent='Edit customer house';$('name').value=h.name;$('address').value=h.address||'';$('pay').value=Number(h.pay)||'';$('form').classList.add('show');$('name').focus()};
+    window.editHouse=id=>{const h=houses.find(x=>x.id===id);if(!h)return;editingId=id;pending={lat:h.lat,lng:h.lng};$('formTitle').textContent='Edit customer house';$('name').value=h.name;$('address').value=h.address||'';$('billingType').value=h.billingType==='monthly'?'monthly':'perVisit';updatePayLabel();$('pay').value=Number(h.pay)||'';$('customerNote').value=h.note||'';$('form').classList.add('show');$('name').focus()};
 
-    function openForm(lat,lng){editingId=null;pending={lat,lng};$('formTitle').textContent='Add customer house';$('name').value='';$('address').value='';$('pay').value='';$('form').classList.add('show');$('name').focus()}
+    function updatePayLabel(){$('payLabel').textContent=$('billingType').value==='monthly'?'Monthly customer price ($)':'Customer price per visit ($)'}
+    $('billingType').onchange=updatePayLabel;
+    function resetFormValues(){ $('name').value='';$('address').value='';$('billingType').value='perVisit';updatePayLabel();$('pay').value='';$('customerNote').value='';}
+    function openForm(lat,lng){editingId=null;pending={lat,lng};$('formTitle').textContent='Add customer house';resetFormValues();$('form').classList.add('show');$('name').focus()}
     map.on('click',e=>openForm(e.latlng.lat,e.latlng.lng));
-    $('addBtn').onclick=()=>{editingId=null;pending=null;$('formTitle').textContent='Add customer house';$('name').value='';$('address').value='';$('pay').value='';$('form').classList.add('show');alert('Tap the exact house location on the satellite map, then enter the details.')};
+    $('addBtn').onclick=()=>{editingId=null;pending=null;$('formTitle').textContent='Add customer house';resetFormValues();$('form').classList.add('show');alert('Tap the exact house location on the satellite map, then enter the details.')};
     $('saveBtn').onclick=()=>{const name=$('name').value.trim();if(!name)return alert('Enter a customer or house name.');if(!pending)return alert('Tap the house location on the map first.');
-      const pay=Math.max(0,Number($('pay').value)||0);
-      if(editingId){const h=houses.find(x=>x.id===editingId);Object.assign(h,{name,address:$('address').value.trim(),pay,lat:pending.lat,lng:pending.lng})}
-      else houses.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),name,address:$('address').value.trim(),pay,lat:pending.lat,lng:pending.lng,status:'todo',created:new Date().toISOString()});
+      const pay=Math.max(0,Number($('pay').value)||0),billingType=$('billingType').value,note=$('customerNote').value.trim();
+      if(editingId){const h=houses.find(x=>x.id===editingId);Object.assign(h,{name,address:$('address').value.trim(),pay,billingType,note,lat:pending.lat,lng:pending.lng})}
+      else houses.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),name,address:$('address').value.trim(),pay,billingType,note,lat:pending.lat,lng:pending.lng,status:'todo',created:new Date().toISOString()});
       $('form').classList.remove('show');pending=null;editingId=null;save();
     };
     $('cancelBtn').onclick=()=>{$('form').classList.remove('show');pending=null;editingId=null};
