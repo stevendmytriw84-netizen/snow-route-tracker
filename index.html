@@ -82,16 +82,18 @@
       </div>
       <div class="actions" style="margin-bottom:0">
         <button class="primary" id="startWorkBtn">▶ Start workday</button>
+        <button id="restWorkBtn" disabled>☕ Take rest</button>
         <button class="danger" id="endWorkBtn">■ End workday</button>
       </div>
       <div class="workmeta" id="lastWorkSummary" style="margin-top:8px">Last workday: not recorded</div>
     </section>
 
     <div class="stats" style="margin:12px 0">
-      <div class="stat"><div class="num" id="moneyTotal">$0.00</div><div class="small">TOTAL JOB VALUE</div></div>
-      <div class="stat"><div class="num" id="moneyDone" style="color:var(--green)">$0.00</div><div class="small">COMPLETED</div></div>
+      <div class="stat"><div class="num" id="moneyTotal">$0.00</div><div class="small">TOTAL ROUTE VALUE</div></div>
+      <div class="stat"><div class="num" id="moneyDone" style="color:var(--green)">$0.00</div><div class="small">EARNED (DONE)</div></div>
       <div class="stat"><div class="num" id="moneyLeft">$0.00</div><div class="small">LEFT TO EARN</div></div>
     </div>
+    <div class="hint" style="margin-top:-6px">Set a price for each customer. Mark a customer Done to move their price to Earned; changing them back moves it to Left to earn.</div>
 
     <div id="map"></div>
     <div class="hint">Map colours: <b style="color:#27b36a">green = done</b> · <b style="color:#ed5b5b">red = not done</b> · <b style="color:#e6b943">yellow = working</b>.</div>
@@ -107,7 +109,7 @@
       <strong id="formTitle">Add customer house</strong>
       <label for="name">Customer / house name</label><input id="name" placeholder="e.g. Smith house">
       <label for="address">Address or notes (optional)</label><input id="address" placeholder="Street address or driveway notes">
-      <label for="pay">Payment for this job ($)</label><input id="pay" type="number" min="0" step="0.01" inputmode="decimal" placeholder="e.g. 40.00">
+      <label for="pay">Customer price per visit ($)</label><input id="pay" type="number" min="0" step="0.01" inputmode="decimal" placeholder="e.g. 40.00">
       <div class="row"><button class="primary" id="saveBtn">Save house</button><button id="cancelBtn">Cancel</button></div>
     </section>
 
@@ -131,9 +133,9 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const KEY='snowRouteTracker_v1', WORK_KEY='snowRouteTracker_workday_v1';
-    let houses=[], filter='all', pending=null, editingId=null, markers={}, workday={start:null,end:null};
+    let houses=[], filter='all', pending=null, editingId=null, markers={}, workday={start:null,end:null,restStart:null,restMs:0};
     try { houses=JSON.parse(localStorage.getItem(KEY)||'[]')||[] } catch(e) { houses=[] }
-    try { workday=JSON.parse(localStorage.getItem(WORK_KEY)||'{}')||workday } catch(e) {}
+    try { workday=normalizeWorkday(JSON.parse(localStorage.getItem(WORK_KEY)||'{}')) } catch(e) {}
 
     const $=id=>document.getElementById(id);
     let map;
@@ -163,23 +165,30 @@
     const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const money=n=>'$'+(Number(n)||0).toFixed(2);
     const duration=ms=>{const sec=Math.max(0,Math.floor(ms/1000));const h=String(Math.floor(sec/3600)).padStart(2,'0'),m=String(Math.floor(sec%3600/60)).padStart(2,'0'),s=String(sec%60).padStart(2,'0');return `${h}:${m}:${s}`};
+    function normalizeWorkday(value){
+      const saved=value&&typeof value==='object'?value:{};
+      return {start:saved.start||null,end:saved.end||null,restStart:saved.restStart||null,restMs:Math.max(0,Number(saved.restMs)||0)};
+    }
     function save(){localStorage.setItem(KEY,JSON.stringify(houses));render()}
     function saveWorkday(){localStorage.setItem(WORK_KEY,JSON.stringify(workday));renderWorkday()}
     function markerIcon(status){return L.divIcon({className:'',html:`<div style="width:19px;height:19px;border-radius:50%;background:${colors[status]};border:3px solid white;box-shadow:0 1px 5px #000"></div>`,iconSize:[19,19],iconAnchor:[9,9]})}
 
     function renderWorkday(){
-      const now=Date.now(), running=!!workday.start&&!workday.end, elapsed=workday.start?(workday.end||now)-workday.start:0;
+      const now=Date.now(), running=!!workday.start&&!workday.end, onRest=running&&!!workday.restStart;
+      const end=workday.end||now, totalRest=workday.restMs+(onRest?Math.max(0,now-workday.restStart):0);
+      const elapsed=workday.start?Math.max(0,end-workday.start-totalRest):0;
       $('workTimer').textContent=duration(elapsed);
-      $('workMessage').textContent=running?'Workday is running.':workday.start&&workday.end?'Workday completed.':'Workday not started yet.';
-      $('startWorkBtn').disabled=running;$('endWorkBtn').disabled=!running;
-      $('lastWorkSummary').textContent=workday.start&&workday.end?`Last workday: ${new Date(workday.start).toLocaleString()} · ${duration(workday.end-workday.start)}`:'Last workday: not recorded';
+      $('workMessage').textContent=onRest?'On rest. The work clock is paused.':running?'Workday is running.':workday.start&&workday.end?'Workday completed.':'Workday not started yet.';
+      $('startWorkBtn').disabled=running;$('restWorkBtn').disabled=!running;$('restWorkBtn').textContent=onRest?'▶ Resume work':'☕ Take rest';$('endWorkBtn').disabled=!running;
+      $('lastWorkSummary').textContent=workday.start&&workday.end?`Last workday: ${new Date(workday.start).toLocaleString()} · Worked ${duration(elapsed)} · Rest ${duration(totalRest)}`:'Last workday: not recorded';
     }
     setInterval(()=>{if(workday.start&&!workday.end)renderWorkday()},1000);
-    $('startWorkBtn').onclick=()=>{if(workday.start&&!workday.end)return;if(workday.start&&workday.end&&!confirm('Start a new workday? This replaces the last clock record.'))return;workday={start:Date.now(),end:null};saveWorkday()};
-    $('endWorkBtn').onclick=()=>{if(workday.start&&!workday.end&&confirm('End your workday now?')){workday.end=Date.now();saveWorkday()}};
+    $('startWorkBtn').onclick=()=>{if(workday.start&&!workday.end)return;if(workday.start&&workday.end&&!confirm('Start a new workday? This replaces the last clock record.'))return;workday={start:Date.now(),end:null,restStart:null,restMs:0};saveWorkday()};
+    $('restWorkBtn').onclick=()=>{if(!workday.start||workday.end)return;if(workday.restStart){workday.restMs+=Math.max(0,Date.now()-workday.restStart);workday.restStart=null}else workday.restStart=Date.now();saveWorkday()};
+    $('endWorkBtn').onclick=()=>{if(workday.start&&!workday.end&&confirm('End your workday now?')){const now=Date.now();if(workday.restStart){workday.restMs+=Math.max(0,now-workday.restStart);workday.restStart=null}workday.end=now;saveWorkday()}};
 
     function popup(h){
-      return `<b>${esc(h.name)}</b><br>${esc(h.address||'')}<br><small>Pay: ${money(h.pay)} · ${h.status==='done'?'Done':h.status==='working'?'Working':'Not done'}</small><br><button onclick="setStatus('${h.id}','done')">Mark done</button><button onclick="setStatus('${h.id}','working')">Working</button><button class="danger" onclick="deleteHouse('${h.id}')">Delete</button>`;
+      return `<b>${esc(h.name)}</b><br>${esc(h.address||'')}<br><small>Price per visit: ${money(h.pay)} · ${h.status==='done'?'Done':h.status==='working'?'Working':'Not done'}</small><br><button onclick="setStatus('${h.id}','done')">Mark done</button><button onclick="setStatus('${h.id}','working')">Working</button><button class="danger" onclick="deleteHouse('${h.id}')">Delete</button>`;
     }
     function drawMarkers(){
       if(window.L){
@@ -207,7 +216,7 @@
       const shown=houses.filter(h=>filter==='all'||h.status===filter);
       $('houses').innerHTML=shown.length?shown.map(h=>`
         <div class="house"><span class="dot" style="background:${colors[h.status]}"></span>
-          <div class="houseinfo"><div class="house-name">${esc(h.name)}</div><div class="addr">${esc(h.address||'No address/notes')}</div><div class="moneyline">Job payment: ${money(h.pay)}</div></div>
+          <div class="houseinfo"><div class="house-name">${esc(h.name)}</div><div class="addr">${esc(h.address||'No address/notes')}</div><div class="moneyline">Price per visit: ${money(h.pay)}</div></div>
           <select aria-label="Status" onchange="setStatus('${h.id}',this.value)">
             <option value="todo" ${h.status==='todo'?'selected':''}>Not done</option><option value="working" ${h.status==='working'?'selected':''}>Working</option><option value="done" ${h.status==='done'?'selected':''}>Done</option>
           </select>
@@ -239,7 +248,7 @@
     $('kmlBtn').onclick=()=>{const placemarks=houses.map(h=>`<Placemark><name>${xml(h.name)}</name><description>${xml((h.address||'')+' | '+h.status)}</description><Style><IconStyle><color>${h.status==='done'?'ff6abf27':h.status==='working'?'ff43b9e6':'ff5b5bed'}</color></IconStyle></Style><Point><coordinates>${h.lng},${h.lat},0</coordinates></Point></Placemark>`).join('');download('snow-removal-houses.kml',`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Snow Removal Houses</name>${placemarks}</Document></kml>`,'application/vnd.google-earth.kml+xml')};
     $('resetBtn').onclick=()=>{if(confirm('Set every customer back to Not done for the next snowfall?')){houses.forEach(h=>h.status='todo');save()}};
     $('importBtn').onclick=()=>$('fileInput').click();
-    $('fileInput').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const obj=JSON.parse(await f.text()),incoming=Array.isArray(obj)?obj:obj.houses;if(!Array.isArray(incoming))throw Error();if(confirm(`Replace the current house list with ${incoming.length} imported houses?`)){houses=incoming.map(h=>({...h,pay:Number(h.pay)||0,status:h.status||'todo'}));if(!Array.isArray(obj)&&obj.workday)workday=obj.workday;saveWorkday();save()}}catch(e){alert('That backup file could not be read.')}e.target.value=''};
+    $('fileInput').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const obj=JSON.parse(await f.text()),incoming=Array.isArray(obj)?obj:obj.houses;if(!Array.isArray(incoming))throw Error();if(confirm(`Replace the current house list with ${incoming.length} imported houses?`)){houses=incoming.map(h=>({...h,pay:Number(h.pay)||0,status:h.status||'todo'}));if(!Array.isArray(obj)&&obj.workday)workday=normalizeWorkday(obj.workday);saveWorkday();save()}}catch(e){alert('That backup file could not be read.')}e.target.value=''};
     render();
   </script>
 </body>
