@@ -66,6 +66,7 @@
     .auth-panel h1{margin-bottom:8px}
     .auth-panel label{display:block;color:var(--muted);font-size:13px;margin:12px 0 5px}
     .auth-panel button{width:100%;margin-top:14px}
+    .auth-panel button.link-button{background:transparent;color:var(--muted);font-size:13px;padding:8px}
     .auth-message{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px}
     .account-row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:8px 0;color:var(--muted);font-size:12px}
     .account-row button{padding:7px 10px}
@@ -95,7 +96,18 @@
       <label for="loginPassword">Password</label><input id="loginPassword" type="password" autocomplete="current-password">
       <button id="loginBtn" class="primary" type="submit">Sign in</button>
     </form>
+    <button id="forgotPasswordBtn" class="link-button" type="button">Forgot password?</button>
     <div id="authMessage" class="auth-message" role="status"></div>
+  </section>
+  <section id="resetPanel" class="auth-panel card" hidden>
+    <h1>Set a new password</h1>
+    <p class="workmeta">Choose a new password for your Snow Route Tracker account.</p>
+    <form id="resetForm">
+      <label for="newPassword">New password</label><input id="newPassword" type="password" autocomplete="new-password" minlength="8" required>
+      <label for="confirmPassword">Confirm new password</label><input id="confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
+      <button id="savePasswordBtn" class="primary" type="submit">Save new password</button>
+    </form>
+    <div id="resetMessage" class="auth-message" role="status"></div>
   </section>
   <div id="appShell">
   <header>
@@ -195,12 +207,14 @@
     const cloudEnabled=!!(cloudConfig.supabaseUrl&&cloudConfig.supabaseAnonKey);
     const supabaseClient=cloudEnabled&&window.supabase?window.supabase.createClient(cloudConfig.supabaseUrl,cloudConfig.supabaseAnonKey):null;
     let activeUser=null,memberRole='local',teamMembers=[],workerLocations=[],workdayRows=[],locationTimer=null,adminRefreshTimer=null,liveChannel=null,remoteReady=false,activatingUserId=null,currentHouseId=null;
+    let passwordRecovery=window.location.hash.includes('type=recovery');
     try { houses=JSON.parse(localStorage.getItem(KEY)||'[]')||[] } catch(e) { houses=[] }
     try { workday=normalizeWorkday(JSON.parse(localStorage.getItem(WORK_KEY)||'{}')) } catch(e) {}
 
     const $=id=>document.getElementById(id);
     $('appShell').hidden=cloudEnabled;
-    $('loginPanel').hidden=!cloudEnabled;
+    $('loginPanel').hidden=!cloudEnabled||passwordRecovery;
+    $('resetPanel').hidden=!cloudEnabled||!passwordRecovery;
     let map;
     if(window.L){
       map=L.map('map').setView([53.5,-112.05],13);
@@ -452,7 +466,10 @@
       }
     }
     function showLogin(message=''){
-      $('appShell').hidden=true;$('loginPanel').hidden=false;$('authMessage').textContent=message;
+      passwordRecovery=false;$('appShell').hidden=true;$('resetPanel').hidden=true;$('loginPanel').hidden=false;$('authMessage').textContent=message;
+    }
+    function showPasswordReset(message=''){
+      passwordRecovery=true;$('appShell').hidden=true;$('loginPanel').hidden=true;$('resetPanel').hidden=false;$('resetMessage').textContent=message;
     }
     async function activateSession(session){
       if(!session?.user)return;
@@ -507,6 +524,7 @@
     if(cloudEnabled){
       if(!supabaseClient)showLogin('Unable to load the secure sign-in service. Check your internet connection and app configuration.');
       else{
+        if(passwordRecovery)showPasswordReset();
         $('loginBtn').onclick=async()=>{
           $('loginBtn').disabled=true;$('authMessage').textContent='Signing in…';
           const {data,error}=await supabaseClient.auth.signInWithPassword({email:$('loginEmail').value.trim(),password:$('loginPassword').value});
@@ -516,16 +534,46 @@
         };
         $('loginForm').onsubmit=e=>{e.preventDefault();$('loginBtn').click()};
         $('loginPassword').onkeydown=e=>{if(e.key==='Enter')$('loginBtn').click()};
+        $('forgotPasswordBtn').onclick=async()=>{
+          const email=$('loginEmail').value.trim();
+          if(!email){$('authMessage').textContent='Enter your account email first, then choose Forgot password.';return}
+          $('forgotPasswordBtn').disabled=true;$('authMessage').textContent='Sending password reset email…';
+          const redirectTo=window.location.origin+window.location.pathname;
+          const {error}=await supabaseClient.auth.resetPasswordForEmail(email,{redirectTo});
+          $('forgotPasswordBtn').disabled=false;
+          $('authMessage').textContent=error?`Could not send the reset email: ${error.message}`:'If an account exists for that email, a password reset link has been sent. Check your inbox and spam folder.';
+        };
+        $('resetForm').onsubmit=async e=>{
+          e.preventDefault();
+          const password=$('newPassword').value,confirmation=$('confirmPassword').value;
+          if(password.length<8){$('resetMessage').textContent='Choose a password with at least 8 characters.';return}
+          if(password!==confirmation){$('resetMessage').textContent='The passwords do not match.';return}
+          $('savePasswordBtn').disabled=true;$('resetMessage').textContent='Updating password…';
+          const {error}=await supabaseClient.auth.updateUser({password});
+          $('savePasswordBtn').disabled=false;
+          if(error){$('resetMessage').textContent=`Could not update password: ${error.message}`;return}
+          passwordRecovery=false;
+          window.history.replaceState(null,document.title,window.location.pathname+window.location.search);
+          $('newPassword').value='';$('confirmPassword').value='';
+          $('resetMessage').textContent='Password updated. Opening your app…';
+          const {data,error:sessionError}=await supabaseClient.auth.getSession();
+          if(sessionError){showLogin(`Password updated, but could not load your sign-in: ${sessionError.message}`);return}
+          if(data.session)await activateSession(data.session);
+          else showLogin('Password updated. Sign in with your new password.');
+        };
         $('logoutBtn').onclick=async()=>{
           if(activeUser)await writeWorkerLocation({sharing:false,workStatus:'off'});
           await supabaseClient.auth.signOut();clearActiveSession();
         };
         supabaseClient.auth.onAuthStateChange((event,session)=>{
+          if(event==='PASSWORD_RECOVERY'){showPasswordReset();return}
           if(event==='SIGNED_OUT'){clearActiveSession();return}
+          if(passwordRecovery)return;
           if(session?.user)setTimeout(()=>void activateSession(session),0);
         });
         supabaseClient.auth.getSession().then(({data,error})=>{
           if(error)showLogin(`Sign-in session error: ${error.message}`);
+          else if(passwordRecovery)showPasswordReset();
           else if(data.session)void activateSession(data.session);
           else showLogin();
         });
