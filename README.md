@@ -10,19 +10,18 @@ The GitHub Pages site is public, but customer and location data must only be sto
 2. In **Authentication → Settings**, turn off public sign-ups before adding accounts. The database only enrolls invited users, but disabling public sign-ups prevents strangers from creating unused accounts.
 3. Set the Supabase Auth **Site URL** to `https://stevendmytriw84-netizen.github.io/snow-route-tracker/` so invitation links return to the app.
 4. In **SQL Editor**, run the full script in [`supabase/schema.sql`](supabase/schema.sql).
-5. In **Authentication → Users**, invite your own email address. The database trigger adds invited accounts to the team as workers.
-6. In SQL Editor, make your account the administrator. Replace the email below with the address you invited:
+5. In SQL Editor, add your existing Supabase account as the team administrator. Replace the email below with the account you use to sign in:
 
    ```sql
-   update public.team_members
-   set role = 'admin'
-   where user_id = (
-     select id from auth.users
-     where lower(email) = lower('you@example.com')
-   );
+   insert into public.team_members (user_id, display_name, role)
+   select id, split_part(email, '@', 1), 'admin'
+   from auth.users
+   where lower(email) = lower('you@example.com')
+   on conflict (user_id) do update set role = 'admin';
    ```
 
-7. In **Project Settings → API**, copy the Project URL and the public `anon` key (or publishable key). Put them in `config.js`:
+   The query should insert or update one row. If it reports zero rows, check that the email matches **Authentication → Users**.
+6. In **Project Settings → API**, copy the Project URL and the public `anon` key (or publishable key). Put them in `config.js`:
 
    ```js
    window.SNOW_ROUTE_CONFIG = {
@@ -33,9 +32,9 @@ The GitHub Pages site is public, but customer and location data must only be sto
 
    `config.js` is delivered to browsers and is public. **Never put a `service_role` or secret key in this file.** The app relies on database row-level security; do not disable it.
 
-8. Invite each worker individually from **Authentication → Users**; the trigger adds each invited account with the worker role. Never share one login between people.
-9. Commit and push `config.js` to `main`. GitHub Pages rebuilds the site. Open the app URL and sign in; the administrator can choose to import the existing browser-local customer list into the shared route.
-10. Invitees open the same app URL and sign in with their invited account. On their phone, they start the workday and explicitly check **Share my live location**; the browser will also ask for location permission. They can stop sharing at any time by unchecking it.
+7. Invite each worker individually from **Authentication → Users**; the trigger adds each invited account with the worker role. Never share one login between people.
+8. The app config is already published for this Supabase project. Open the app URL and sign in; the administrator can choose to import the existing browser-local customer list into the shared route.
+9. Invitees open the same app URL and sign in with their invited account. On their phone, they start the workday and explicitly check **Share my live location**; the browser will also ask for location permission. They can stop sharing at any time by unchecking it.
 
 ## Privacy and tracking behavior
 
