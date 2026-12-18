@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#102018">
   <title>Snow Route Tracker</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     :root {
       --bg:#0d1712; --surface:#18251e; --surface2:#22342a; --text:#f4f7f5;
@@ -13,6 +15,7 @@
       --line:#314539;
     }
     *{box-sizing:border-box}
+    [hidden]{display:none!important}
     body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,-apple-system,"Segoe UI",sans-serif}
     button,input,select{font:inherit}
     button{cursor:pointer}
@@ -59,6 +62,19 @@
     .note-dialog::backdrop{background:#000a}
     .note-dialog h2{margin:0 0 12px;font-size:21px}
     .note-text{min-height:80px;margin:0 0 18px;font-size:18px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+    .auth-panel{max-width:440px;margin:10vh auto;padding:22px}
+    .auth-panel h1{margin-bottom:8px}
+    .auth-panel label{display:block;color:var(--muted);font-size:13px;margin:12px 0 5px}
+    .auth-panel button{width:100%;margin-top:14px}
+    .auth-message{min-height:20px;margin-top:12px;color:var(--muted);font-size:13px}
+    .account-row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:8px 0;color:var(--muted);font-size:12px}
+    .account-row button{padding:7px 10px}
+    .privacy-toggle{display:flex;align-items:flex-start;gap:9px;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:11px;color:var(--muted);font-size:12px}
+    .privacy-toggle input{width:auto;margin:2px 0 0;accent-color:var(--green)}
+    .worker-list{display:grid;gap:8px}
+    .worker-card{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:12px;background:#142119}
+    .worker-details{flex:1;min-width:0}.worker-name{font-weight:750}.worker-status,.worker-time{font-size:12px;color:var(--muted)}
+    .worker-card button{padding:8px 10px;font-size:12px}
     #map.offline-map{cursor:crosshair;background:
       linear-gradient(rgba(255,255,255,.06) 1px,transparent 1px),
       linear-gradient(90deg,rgba(255,255,255,.06) 1px,transparent 1px),
@@ -71,9 +87,20 @@
   </style>
 </head>
 <body>
+  <section id="loginPanel" class="auth-panel card" hidden>
+    <h1>Snow Route Tracker</h1>
+    <p class="workmeta">Sign in with the account invited by your team administrator.</p>
+    <form id="loginForm">
+      <label for="loginEmail">Email</label><input id="loginEmail" type="email" autocomplete="username">
+      <label for="loginPassword">Password</label><input id="loginPassword" type="password" autocomplete="current-password">
+      <button id="loginBtn" class="primary" type="submit">Sign in</button>
+    </form>
+    <div id="authMessage" class="auth-message" role="status"></div>
+  </section>
+  <div id="appShell">
   <header>
     <h1>❄️ Snow Route Tracker</h1>
-    <div class="sub">Tap the satellite map to add a customer. Saved on this device.</div>
+    <div class="sub" id="appSubtitle">Tap the satellite map to add a customer. Saved on this device.</div>
     <div class="stats">
       <div class="stat"><div class="num" id="total">0</div><div class="small">TOTAL</div></div>
       <div class="stat"><div class="num" id="done" style="color:var(--green)">0</div><div class="small">DONE</div></div>
@@ -81,6 +108,14 @@
     </div>
   </header>
   <main>
+    <div class="account-row" id="accountRow" hidden>
+      <span id="accountLabel"></span><button id="logoutBtn">Sign out</button>
+    </div>
+    <section id="adminPanel" class="card" hidden>
+      <strong>Live team view</strong>
+      <div class="workmeta" id="teamFreshness">Location is shown only while a worker has an active workday and has opted in.</div>
+      <div id="workerList" class="worker-list" style="margin-top:10px"></div>
+    </section>
     <section class="card">
       <div class="clock-row">
         <div><strong>Workday clock</strong><div class="workmeta" id="workMessage">Workday not started yet.</div></div>
@@ -92,6 +127,10 @@
         <button class="danger" id="endWorkBtn">■ End workday</button>
       </div>
       <div class="workmeta" id="lastWorkSummary" style="margin-top:8px">Last workday: not recorded</div>
+      <label id="shareConsent" class="privacy-toggle" hidden>
+        <input type="checkbox" id="shareLocation">
+        <span>Share my live location with the administrator while my workday is active. Sharing pauses during breaks and stops when I end my workday.</span>
+      </label>
     </section>
 
     <div class="money-stats">
@@ -147,13 +186,21 @@
   </dialog>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  </div>
+
   <script>
     const KEY='snowRouteTracker_v1', WORK_KEY='snowRouteTracker_workday_v1';
     let houses=[], filter='all', pending=null, editingId=null, markers={}, workday={start:null,end:null,restStart:null,restMs:0};
+    const cloudConfig=window.SNOW_ROUTE_CONFIG||{};
+    const cloudEnabled=!!(cloudConfig.supabaseUrl&&cloudConfig.supabaseAnonKey);
+    const supabaseClient=cloudEnabled&&window.supabase?window.supabase.createClient(cloudConfig.supabaseUrl,cloudConfig.supabaseAnonKey):null;
+    let activeUser=null,memberRole='local',teamMembers=[],workerLocations=[],workdayRows=[],locationTimer=null,adminRefreshTimer=null,liveChannel=null,remoteReady=false,activatingUserId=null,currentHouseId=null;
     try { houses=JSON.parse(localStorage.getItem(KEY)||'[]')||[] } catch(e) { houses=[] }
     try { workday=normalizeWorkday(JSON.parse(localStorage.getItem(WORK_KEY)||'{}')) } catch(e) {}
 
     const $=id=>document.getElementById(id);
+    $('appShell').hidden=cloudEnabled;
+    $('loginPanel').hidden=!cloudEnabled;
     let map;
     if(window.L){
       map=L.map('map').setView([53.5,-112.05],13);
@@ -186,7 +233,59 @@
       return {start:saved.start||null,end:saved.end||null,restStart:saved.restStart||null,restMs:Math.max(0,Number(saved.restMs)||0)};
     }
     function save(){localStorage.setItem(KEY,JSON.stringify(houses));render()}
-    function saveWorkday(){localStorage.setItem(WORK_KEY,JSON.stringify(workday));renderWorkday()}
+    async function saveWorkday(){localStorage.setItem(WORK_KEY,JSON.stringify(workday));renderWorkday();if(remoteReady)await syncWorkday()}
+    function dateOrNull(value){return value?new Date(value).toISOString():null}
+    function millisOrNull(value){return value?new Date(value).getTime():null}
+    function houseFromRow(row){return {id:row.id,name:row.name,address:row.address||'',pay:Number(row.pay)||0,billingType:row.billing_type||'perVisit',note:row.note||'',lat:Number(row.lat),lng:Number(row.lng),status:row.status||'todo',created:row.created_at,updated:row.updated_at}}
+    function houseToRow(h){return {id:h.id,name:h.name,address:h.address||'',pay:Number(h.pay)||0,billing_type:h.billingType==='monthly'?'monthly':'perVisit',note:h.note||'',lat:Number(h.lat),lng:Number(h.lng),status:h.status||'todo',created_at:dateOrNull(h.created)||new Date().toISOString(),updated_at:new Date().toISOString(),updated_by:activeUser?.id||null}}
+    async function saveHouseRemote(h,operation='upsert'){
+      if(!remoteReady)return true;
+      const request=operation==='delete'
+        ?supabaseClient.from('houses').delete().eq('id',h.id)
+        :operation==='status'
+          ?supabaseClient.from('houses').update({status:h.status,updated_at:new Date().toISOString(),updated_by:activeUser.id}).eq('id',h.id)
+          :supabaseClient.from('houses').upsert(houseToRow(h));
+      const {error}=await request;
+      if(error){$('teamFreshness').textContent=`Could not sync customer update: ${error.message}`;return false}
+      return true;
+    }
+    async function syncWorkday(){
+      const {error}=await supabaseClient.from('workdays').upsert({
+        user_id:activeUser.id,started_at:dateOrNull(workday.start),ended_at:dateOrNull(workday.end),
+        rest_started_at:dateOrNull(workday.restStart),rest_ms:workday.restMs,updated_at:new Date().toISOString()
+      });
+      if(error){$('teamFreshness').textContent=`Could not sync workday: ${error.message}`;$('workMessage').textContent=`Could not sync workday: ${error.message}`}
+    }
+    async function writeWorkerLocation({latitude=null,longitude=null,accuracy=null,sharing,workStatus,currentHouseId=null}){
+      if(!remoteReady||!activeUser)return;
+      const {error}=await supabaseClient.from('worker_locations').upsert({
+        user_id:activeUser.id,latitude,longitude,accuracy_m:accuracy,current_house_id:currentHouseId,
+        work_status:workStatus,sharing,updated_at:new Date().toISOString()
+      });
+      if(error){$('teamFreshness').textContent=`Could not sync location status: ${error.message}`;$('workMessage').textContent=`Could not sync location status: ${error.message}`}
+    }
+    function locationSharingActive(){return remoteReady&&document.visibilityState==='visible'&&$('shareLocation').checked&&!!workday.start&&!workday.end&&!workday.restStart}
+    function updateLocationSharing(){
+      if(!remoteReady)return;
+      if(locationTimer){clearInterval(locationTimer);locationTimer=null}
+      const running=!!workday.start&&!workday.end,resting=running&&!!workday.restStart,sharing=locationSharingActive();
+      const workStatus=!running?'off':resting?'resting':'working';
+      if(!sharing){
+        void writeWorkerLocation({sharing:false,workStatus});
+        return;
+      }
+      const updatePosition=()=>{
+        if(!locationSharingActive())return;
+        if(!navigator.geolocation){$('teamFreshness').textContent='This browser does not support location sharing.';$('workMessage').textContent='This browser does not support location sharing.';return}
+        navigator.geolocation.getCurrentPosition(
+          p=>{if(locationSharingActive())void writeWorkerLocation({latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,sharing:true,workStatus:'working',currentHouseId:houses.some(h=>h.id===currentHouseId&&h.status==='working')?currentHouseId:null})},
+          error=>{$('teamFreshness').textContent=`Location unavailable: ${error.message}`;$('workMessage').textContent=`Location sharing error: ${error.message}`},
+          {enableHighAccuracy:true,maximumAge:10000,timeout:15000}
+        );
+      };
+      updatePosition();
+      locationTimer=setInterval(updatePosition,15000);
+    }
     function markerIcon(status){return L.divIcon({className:'',html:`<div style="width:19px;height:19px;border-radius:50%;background:${colors[status]};border:3px solid white;box-shadow:0 1px 5px #000"></div>`,iconSize:[19,19],iconAnchor:[9,9]})}
 
     function renderWorkday(){
@@ -199,9 +298,14 @@
       $('lastWorkSummary').textContent=workday.start&&workday.end?`Last workday: ${new Date(workday.start).toLocaleString()} · Worked ${duration(elapsed)} · Rest ${duration(totalRest)}`:'Last workday: not recorded';
     }
     setInterval(()=>{if(workday.start&&!workday.end)renderWorkday()},1000);
-    $('startWorkBtn').onclick=()=>{if(workday.start&&!workday.end)return;if(workday.start&&workday.end&&!confirm('Start a new workday? This replaces the last clock record.'))return;workday={start:Date.now(),end:null,restStart:null,restMs:0};saveWorkday()};
-    $('restWorkBtn').onclick=()=>{if(!workday.start||workday.end)return;if(workday.restStart){workday.restMs+=Math.max(0,Date.now()-workday.restStart);workday.restStart=null}else workday.restStart=Date.now();saveWorkday()};
-    $('endWorkBtn').onclick=()=>{if(workday.start&&!workday.end&&confirm('End your workday now?')){const now=Date.now();if(workday.restStart){workday.restMs+=Math.max(0,now-workday.restStart);workday.restStart=null}workday.end=now;saveWorkday()}};
+    $('startWorkBtn').onclick=async()=>{if(workday.start&&!workday.end)return;if(workday.start&&workday.end&&!confirm('Start a new workday? This replaces the last clock record.'))return;workday={start:Date.now(),end:null,restStart:null,restMs:0};currentHouseId=null;await saveWorkday();updateLocationSharing()};
+    $('restWorkBtn').onclick=async()=>{if(!workday.start||workday.end)return;if(workday.restStart){workday.restMs+=Math.max(0,Date.now()-workday.restStart);workday.restStart=null}else workday.restStart=Date.now();await saveWorkday();updateLocationSharing()};
+    $('endWorkBtn').onclick=async()=>{if(workday.start&&!workday.end&&confirm('End your workday now?')){const now=Date.now();if(workday.restStart){workday.restMs+=Math.max(0,now-workday.restStart);workday.restStart=null}workday.end=now;await saveWorkday();updateLocationSharing()}};
+    $('shareLocation').onchange=()=>{
+      if($('shareLocation').checked&&!navigator.geolocation){$('shareLocation').checked=false;alert('This browser does not support location sharing.');return}
+      updateLocationSharing();
+    };
+    document.addEventListener('visibilitychange',()=>{if(remoteReady)updateLocationSharing()});
 
     function popup(h){
       const priceType=h.billingType==='monthly'?'per month':'per visit';
@@ -211,6 +315,12 @@
       if(window.L){
         Object.values(markers).forEach(m=>map.removeLayer(m));markers={};
         houses.forEach(h=>{const m=L.marker([h.lat,h.lng],{icon:markerIcon(h.status)}).addTo(map).bindPopup(popup(h));markers[h.id]=m});
+        Object.values(workerMarkers).forEach(m=>map.removeLayer(m));workerMarkers={};
+        workerLocations.filter(w=>w.sharing&&Date.now()-new Date(w.updated_at).getTime()<60000&&Number.isFinite(Number(w.latitude))&&Number.isFinite(Number(w.longitude))).forEach(w=>{
+          const member=teamMembers.find(m=>m.user_id===w.user_id);
+          const icon=L.divIcon({className:'',html:`<div style="background:#3da9fc;color:#071521;border:2px solid white;border-radius:14px;padding:4px 7px;font-size:11px;font-weight:800;white-space:nowrap;box-shadow:0 2px 6px #000">${esc(member?.display_name||'Worker')}</div>`,iconSize:null,iconAnchor:[16,14]});
+          workerMarkers[w.user_id]=L.marker([w.latitude,w.longitude],{icon}).addTo(map).bindPopup(`<b>${esc(member?.display_name||'Worker')}</b><br>Live location · updated ${new Date(w.updated_at).toLocaleTimeString()}`);
+        });
       }else{
         $('map').querySelectorAll('.fallback-pin').forEach(pin=>pin.remove());
         markers={};
@@ -224,8 +334,46 @@
           $('map').appendChild(pin);
           markers[h.id]={openPopup(){pin.scrollIntoView({block:'nearest'})}};
         });
+        workerMarkers={};
       }
     }
+    let workerMarkers={};
+    function renderAdmin(){
+      if(memberRole!=='admin')return;
+      const html=teamMembers.map(member=>{
+        const location=workerLocations.find(w=>w.user_id===member.user_id);
+        const day=workdayRows.find(w=>w.user_id===member.user_id);
+        const onDuty=!!day?.started_at&&!day?.ended_at;
+        const resting=onDuty&&!!day?.rest_started_at;
+        const status=!onDuty?'Off duty':resting?'On break':`Working${location?.current_house_id?` · ${houses.find(h=>h.id===location.current_house_id)?.name||'Customer'}`:''}`;
+        const age=location?.updated_at?Math.max(0,Math.floor((Date.now()-new Date(location.updated_at).getTime())/1000)):null;
+        const fresh=location?.sharing&&location.latitude!=null?`Last location ${age<60?'updated '+age+' sec ago':age+' sec ago'}`:'Location not shared';
+        const canLocate=!!onDuty&&!resting&&!!location?.sharing&&age!==null&&age<60&&location.latitude!=null&&location.longitude!=null;
+        return `<div class="worker-card"><div class="worker-details"><div class="worker-name">${esc(member.display_name||'Team member')}</div><div class="worker-status">${esc(status)}</div><div class="worker-time">${esc(fresh)}</div></div>${canLocate?`<button onclick="focusWorker('${member.user_id}')">Map</button>`:''}</div>`;
+      }).join('');
+      $('workerList').innerHTML=html||'<div class="empty">No team accounts yet. Invite workers from your Supabase project.</div>';
+      $('teamFreshness').textContent='Live location refreshes about every 15 seconds. Workers must start a workday and opt in to sharing.';
+    }
+    async function refreshAdmin(){
+      if(!remoteReady||memberRole!=='admin')return;
+      const [membersResult,locationsResult,daysResult]=await Promise.all([
+        supabaseClient.from('team_members').select('user_id,display_name,role').order('display_name'),
+        supabaseClient.from('worker_locations').select('*'),
+        supabaseClient.from('workdays').select('*')
+      ]);
+      const failure=membersResult.error||locationsResult.error||daysResult.error;
+      if(failure){$('teamFreshness').textContent=`Could not load team status: ${failure.message}`;return}
+      teamMembers=membersResult.data||[];workerLocations=locationsResult.data||[];workdayRows=daysResult.data||[];
+      renderAdmin();drawMarkers();
+    }
+    window.focusWorker=id=>{
+      const worker=workerLocations.find(w=>w.user_id===id);
+      if(worker&&worker.latitude!=null&&worker.longitude!=null){
+        $('map').scrollIntoView({behavior:'smooth',block:'center'});
+        map.setView([worker.latitude,worker.longitude],17);
+        workerMarkers[id]?.openPopup();
+      }
+    };
     function render(){
       const monthlyPay=houses.filter(h=>h.billingType==='monthly').reduce((s,h)=>s+(Number(h.pay)||0),0);
       const perVisitHouses=houses.filter(h=>h.billingType!=='monthly');
@@ -234,6 +382,9 @@
       const donePay=perVisitHouses.filter(h=>h.status==='done').reduce((s,h)=>s+(Number(h.pay)||0),0);
       $('total').textContent=houses.length;$('done').textContent=doneCount;$('left').textContent=houses.length-doneCount;
       $('moneyMonthly').textContent=money(monthlyPay);$('moneyPerVisit').textContent=money(perVisitPay);$('moneyDone').textContent=money(donePay);$('moneyLeft').textContent=money(perVisitPay-donePay);renderWorkday();
+      $('addBtn').hidden=cloudEnabled&&memberRole!=='admin';
+      $('importBtn').hidden=cloudEnabled&&memberRole!=='admin';
+      $('resetBtn').hidden=cloudEnabled&&memberRole!=='admin';
       const shown=houses.filter(h=>filter==='all'||h.status===filter);
       $('houses').innerHTML=shown.length?shown.map(h=>`
         <div class="house"><span class="dot" style="background:${colors[h.status]}"></span>
@@ -241,7 +392,7 @@
           <select aria-label="Status" onchange="setStatus('${h.id}',this.value)">
             <option value="todo" ${h.status==='todo'?'selected':''}>Not done</option><option value="working" ${h.status==='working'?'selected':''}>Working</option><option value="done" ${h.status==='done'?'selected':''}>Done</option>
           </select>
-          <div class="house-actions"><button onclick="focusHouse('${h.id}')">Map</button><button onclick="editHouse('${h.id}')">Edit</button><button class="danger" onclick="deleteHouse('${h.id}')">Delete</button></div>
+          <div class="house-actions"><button onclick="focusHouse('${h.id}')">Map</button>${!cloudEnabled||memberRole==='admin'?`<button onclick="editHouse('${h.id}')">Edit</button><button class="danger" onclick="deleteHouse('${h.id}')">Delete</button>`:''}</div>
         </div>`).join(''):'<div class="empty">No houses in this view.</div>';
       drawMarkers();
     }
@@ -252,9 +403,9 @@
       else alert(`${h.name}\n\n${$('noteText').textContent}`);
     }
     $('closeNoteBtn').onclick=()=>$('noteDialog').close();
-    window.setStatus=(id,status)=>{const h=houses.find(x=>x.id===id);if(h){h.status=status;h.updated=new Date().toISOString();save();if(status==='working')showCustomerNote(h)}};
+    window.setStatus=async(id,status)=>{const h=houses.find(x=>x.id===id);if(h){const oldStatus=h.status,oldUpdated=h.updated,oldCurrentHouse=currentHouseId;h.status=status;h.updated=new Date().toISOString();if(status==='working')currentHouseId=id;else if(currentHouseId===id)currentHouseId=null;if(!await saveHouseRemote(h,'status')){h.status=oldStatus;h.updated=oldUpdated;currentHouseId=oldCurrentHouse;render();return}save();if(remoteReady&&workday.start&&!workday.end&&!workday.restStart)void writeWorkerLocation({sharing:locationSharingActive(),workStatus:'working',currentHouseId:locationSharingActive()?currentHouseId:null});if(status==='working')showCustomerNote(h)}};
     window.focusHouse=id=>{const h=houses.find(x=>x.id===id);if(h){$('map').scrollIntoView({behavior:'smooth',block:'center'});map.setView([h.lat,h.lng],18);markers[id]?.openPopup()}};
-    window.deleteHouse=id=>{const h=houses.find(x=>x.id===id);if(h&&confirm(`Delete ${h.name}?`)){houses=houses.filter(x=>x.id!==id);save()}};
+    window.deleteHouse=async id=>{const h=houses.find(x=>x.id===id);if(h&&confirm(`Delete ${h.name}?`)){if(!await saveHouseRemote(h,'delete'))return;houses=houses.filter(x=>x.id!==id);save()}};
     window.editHouse=id=>{const h=houses.find(x=>x.id===id);if(!h)return;editingId=id;pending={lat:h.lat,lng:h.lng};$('formTitle').textContent='Edit customer house';$('name').value=h.name;$('address').value=h.address||'';$('billingType').value=h.billingType==='monthly'?'monthly':'perVisit';updatePayLabel();$('pay').value=Number(h.pay)||'';$('customerNote').value=h.note||'';$('form').classList.add('show');$('name').focus()};
 
     function updatePayLabel(){$('payLabel').textContent=$('billingType').value==='monthly'?'Monthly customer price ($)':'Customer price per visit ($)'}
@@ -263,10 +414,12 @@
     function openForm(lat,lng){editingId=null;pending={lat,lng};$('formTitle').textContent='Add customer house';resetFormValues();$('form').classList.add('show');$('name').focus()}
     map.on('click',e=>openForm(e.latlng.lat,e.latlng.lng));
     $('addBtn').onclick=()=>{editingId=null;pending=null;$('formTitle').textContent='Add customer house';resetFormValues();$('form').classList.add('show');alert('Tap the exact house location on the satellite map, then enter the details.')};
-    $('saveBtn').onclick=()=>{const name=$('name').value.trim();if(!name)return alert('Enter a customer or house name.');if(!pending)return alert('Tap the house location on the map first.');
+    $('saveBtn').onclick=async()=>{const name=$('name').value.trim();if(!name)return alert('Enter a customer or house name.');if(!pending)return alert('Tap the house location on the map first.');
       const pay=Math.max(0,Number($('pay').value)||0),billingType=$('billingType').value,note=$('customerNote').value.trim();
-      if(editingId){const h=houses.find(x=>x.id===editingId);Object.assign(h,{name,address:$('address').value.trim(),pay,billingType,note,lat:pending.lat,lng:pending.lng})}
-      else houses.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),name,address:$('address').value.trim(),pay,billingType,note,lat:pending.lat,lng:pending.lng,status:'todo',created:new Date().toISOString()});
+      const existing=editingId?houses.find(x=>x.id===editingId):null;
+      const house={...(existing||{}),id:existing?.id||Date.now().toString(36)+Math.random().toString(36).slice(2,6),name,address:$('address').value.trim(),pay,billingType,note,lat:pending.lat,lng:pending.lng,status:existing?.status||'todo',created:existing?.created||new Date().toISOString()};
+      if(!await saveHouseRemote(house))return;
+      if(existing)Object.assign(existing,house);else houses.push(house);
       $('form').classList.remove('show');pending=null;editingId=null;save();
     };
     $('cancelBtn').onclick=()=>{$('form').classList.remove('show');pending=null;editingId=null};
@@ -277,9 +430,109 @@
     $('exportBtn').onclick=()=>download('snow-route-backup.json',JSON.stringify({version:2,houses,workday},null,2),'application/json');
     const xml=s=>String(s||'').replace(/[<>&'"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;'}[c]));
     $('kmlBtn').onclick=()=>{const placemarks=houses.map(h=>`<Placemark><name>${xml(h.name)}</name><description>${xml((h.address||'')+' | '+h.status)}</description><Style><IconStyle><color>${h.status==='done'?'ff6abf27':h.status==='working'?'ff43b9e6':'ff5b5bed'}</color></IconStyle></Style><Point><coordinates>${h.lng},${h.lat},0</coordinates></Point></Placemark>`).join('');download('snow-removal-houses.kml',`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Snow Removal Houses</name>${placemarks}</Document></kml>`,'application/vnd.google-earth.kml+xml')};
-    $('resetBtn').onclick=()=>{if(confirm('Set every customer back to Not done for the next snowfall?')){houses.forEach(h=>h.status='todo');save()}};
+    $('resetBtn').onclick=async()=>{if(confirm('Set every customer back to Not done for the next snowfall?')){if(remoteReady){const results=await Promise.all(houses.map(h=>saveHouseRemote({...h,status:'todo'},'status')));if(results.some(ok=>!ok)){await reloadCloudHouses();return}}houses.forEach(h=>{h.status='todo';h.updated=new Date().toISOString()});save()}};
     $('importBtn').onclick=()=>$('fileInput').click();
-    $('fileInput').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const obj=JSON.parse(await f.text()),incoming=Array.isArray(obj)?obj:obj.houses;if(!Array.isArray(incoming))throw Error();if(confirm(`Replace the current house list with ${incoming.length} imported houses?`)){houses=incoming.map(h=>({...h,pay:Number(h.pay)||0,status:h.status||'todo'}));if(!Array.isArray(obj)&&obj.workday)workday=normalizeWorkday(obj.workday);saveWorkday();save()}}catch(e){alert('That backup file could not be read.')}e.target.value=''};
+    $('fileInput').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const obj=JSON.parse(await f.text()),incoming=Array.isArray(obj)?obj:obj.houses;if(!Array.isArray(incoming))throw Error();if(confirm(`Replace the current house list with ${incoming.length} imported houses?`)){const imported=incoming.map(h=>({...h,pay:Number(h.pay)||0,status:h.status||'todo',billingType:h.billingType==='monthly'?'monthly':'perVisit',note:h.note||''}));if(remoteReady){const {error:deleteError}=await supabaseClient.from('houses').delete().neq('id','');if(deleteError)throw deleteError;for(const h of imported){const ok=await saveHouseRemote(h);if(!ok)throw Error('Could not sync imported customer data.')}}houses=imported;if(!Array.isArray(obj)&&obj.workday)workday=normalizeWorkday(obj.workday);await saveWorkday();save()}}catch(e){alert(`That backup could not be imported${e?.message?`: ${e.message}`:'.'}`)}e.target.value=''};
+
+    async function reloadCloudHouses(){
+      const {data,error}=await supabaseClient.from('houses').select('*').order('created_at');
+      if(error){$('teamFreshness').textContent=`Could not load shared route: ${error.message}`;return}
+      houses=(data||[]).map(houseFromRow);
+      localStorage.setItem(KEY,JSON.stringify(houses));
+      render();
+    }
+    async function loadCloudWorkday(){
+      const {data,error}=await supabaseClient.from('workdays').select('*').eq('user_id',activeUser.id).maybeSingle();
+      if(error)throw error;
+      if(data){
+        workday={start:millisOrNull(data.started_at),end:millisOrNull(data.ended_at),restStart:millisOrNull(data.rest_started_at),restMs:Math.max(0,Number(data.rest_ms)||0)};
+        localStorage.setItem(WORK_KEY,JSON.stringify(workday));
+      }else if(workday.start||workday.end){
+        await syncWorkday();
+      }
+    }
+    function showLogin(message=''){
+      $('appShell').hidden=true;$('loginPanel').hidden=false;$('authMessage').textContent=message;
+    }
+    async function activateSession(session){
+      if(!session?.user)return;
+      if(activeUser?.id===session.user.id&&remoteReady)return;
+      if(activatingUserId===session.user.id)return;
+      activatingUserId=session.user.id;
+      try{
+        activeUser=session.user;
+        const {data:member,error:memberError}=await supabaseClient.from('team_members').select('role,display_name').eq('user_id',activeUser.id).maybeSingle();
+        if(memberError)throw memberError;
+        if(!member){await supabaseClient.auth.signOut();activeUser=null;showLogin('This account is not on the team. Ask the administrator to invite you.');return}
+        memberRole=member.role;
+        const {data:rows,error:housesError}=await supabaseClient.from('houses').select('*').order('created_at');
+        if(housesError)throw housesError;
+        if(!rows.length&&memberRole==='admin'&&houses.length){
+          if(!confirm(`Import ${houses.length} customer(s) saved on this device to the shared team route?`)){
+            await supabaseClient.auth.signOut();activeUser=null;showLogin('Your saved local list was left unchanged. Sign in again when ready to import it.');return;
+          }
+          const {error:importError}=await supabaseClient.from('houses').upsert(houses.map(houseToRow));
+          if(importError)throw importError;
+          const {data:importedRows,error:reloadError}=await supabaseClient.from('houses').select('*').order('created_at');
+          if(reloadError)throw reloadError;
+          houses=(importedRows||[]).map(houseFromRow);
+        }else houses=(rows||[]).map(houseFromRow);
+        localStorage.setItem(KEY,JSON.stringify(houses));
+        await loadCloudWorkday();
+        remoteReady=true;
+        $('loginPanel').hidden=true;$('appShell').hidden=false;
+        $('accountRow').hidden=false;$('accountLabel').textContent=`Signed in: ${member.display_name||activeUser.email} · ${memberRole}`;
+        $('appSubtitle').textContent='Shared team route · changes sync across signed-in devices.';
+        $('adminPanel').hidden=memberRole!=='admin';$('shareConsent').hidden=false;
+        $('shareLocation').checked=false;
+        render();
+        if(window.L)setTimeout(()=>map.invalidateSize(),100);
+        await writeWorkerLocation({sharing:false,workStatus:workday.start&&!workday.end?(workday.restStart?'resting':'working'):'off'});
+        if(memberRole==='admin'){await refreshAdmin();adminRefreshTimer=setInterval(()=>void refreshAdmin(),15000)}
+        liveChannel=supabaseClient.channel('snow-route-houses').on('postgres_changes',{event:'*',schema:'public',table:'houses'},()=>void reloadCloudHouses()).subscribe();
+        updateLocationSharing();
+      }catch(error){
+        remoteReady=false;activeUser=null;memberRole='worker';
+        showLogin(`Could not connect to your team: ${error.message}`);
+      }finally{activatingUserId=null}
+    }
+    function clearActiveSession(){
+      if(locationTimer){clearInterval(locationTimer);locationTimer=null}
+      if(adminRefreshTimer){clearInterval(adminRefreshTimer);adminRefreshTimer=null}
+      if(liveChannel){void supabaseClient.removeChannel(liveChannel);liveChannel=null}
+      remoteReady=false;activeUser=null;memberRole='worker';
+      $('shareLocation').checked=false;$('accountRow').hidden=true;$('adminPanel').hidden=true;
+      if(cloudEnabled)showLogin('You have been signed out.');
+    }
+    if(cloudEnabled){
+      if(!supabaseClient)showLogin('Unable to load the secure sign-in service. Check your internet connection and app configuration.');
+      else{
+        $('loginBtn').onclick=async()=>{
+          $('loginBtn').disabled=true;$('authMessage').textContent='Signing in…';
+          const {data,error}=await supabaseClient.auth.signInWithPassword({email:$('loginEmail').value.trim(),password:$('loginPassword').value});
+          $('loginBtn').disabled=false;
+          if(error){$('authMessage').textContent=error.message;return}
+          await activateSession(data.session);
+        };
+        $('loginForm').onsubmit=e=>{e.preventDefault();$('loginBtn').click()};
+        $('loginPassword').onkeydown=e=>{if(e.key==='Enter')$('loginBtn').click()};
+        $('logoutBtn').onclick=async()=>{
+          if(activeUser)await writeWorkerLocation({sharing:false,workStatus:'off'});
+          await supabaseClient.auth.signOut();clearActiveSession();
+        };
+        supabaseClient.auth.onAuthStateChange((event,session)=>{
+          if(event==='SIGNED_OUT'){clearActiveSession();return}
+          if(session?.user)setTimeout(()=>void activateSession(session),0);
+        });
+        supabaseClient.auth.getSession().then(({data,error})=>{
+          if(error)showLogin(`Sign-in session error: ${error.message}`);
+          else if(data.session)void activateSession(data.session);
+          else showLogin();
+        });
+      }
+    }else{
+      $('accountRow').hidden=true;$('adminPanel').hidden=true;$('shareConsent').hidden=true;
+    }
     render();
   </script>
 </body>
